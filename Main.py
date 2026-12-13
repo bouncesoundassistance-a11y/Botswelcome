@@ -6,6 +6,7 @@ import os
 
 intents = discord.Intents.default()
 intents.members = True
+intents.message_content=true
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 def create_welcome_banner(user_name, avatar_bytes):
