@@ -13,8 +13,8 @@ CONFIG_FILE = "config.json"
 
 DEFAULT_CONFIG = {
     "bg_path": "background.png",
-    "width": 2000,
-    "height": 400,
+    "width": 1920,
+    "height": 1080,
     "bg_color": "#18181b",
     "avatar_size": 140,
     "avatar_x": 80,
