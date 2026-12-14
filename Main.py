@@ -213,8 +213,8 @@ async def cmd_taille(ctx: commands.Context, delta: int):
 
 @bot.command(name="taille_canevas")
 async def cmd_taille_canevas(ctx: commands.Context, width: int, height: int):
-    if width < 200 or width > 3000 or height < 150 or height > 2000:
-        await ctx.send("Dimensions invalides (largeur : 200 à 3000, hauteur : 150 à 2000).")
+    if width < 200 or width > 22000 or height < 150 or height > 22000:
+        await ctx.send("Dimensions invalides (largeur : 200 à 22000, hauteur : 150 à 22000).")
         return
     config["width"] = width
     config["height"] = height
