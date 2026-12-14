@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
     "avatar_size": 140,
     "avatar_x": 80,
     "avatar_y": 130,
-    "title_text": "BIENVENUE {user}",
+    "title_text": "ID : {user}",
     "title_x": 260,
     "title_y": 135,
     "title_size": 42,
