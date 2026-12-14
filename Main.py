@@ -23,7 +23,7 @@ def create_welcome_banner(user_name, avatar_bytes, text_pos=(400, 250), footer_p
     try:
         base = Image.open("template.png").convert("RGBA")
     except FileNotFoundError:
-        base = Image.new("RGBA", (1200, 630), (20, 20, 20, 255)
+        base = Image.new("RGBA"), (1200, 630), (20, 20, 20, 255)
 
     if avatar_bytes:
         avatar = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA").resize((150, 150))
