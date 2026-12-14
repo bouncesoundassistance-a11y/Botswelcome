@@ -1,10 +1,12 @@
 import io
 import json
 import os
+from typing import Optional
+
 import aiohttp
 import discord
 from discord.ext import commands
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 CONFIG_FILE = "config.json"
 
@@ -21,12 +23,12 @@ DEFAULT_CONFIG = {
     "title_y": 135,
     "title_size": 42,
     "title_color": "#ffffff",
-    "sub_text": "ID : {id} | MEMBRE #{count}",
+    "sub_text": "MEMBRE #{count}",
     "sub_x": 260,
     "sub_y": 195,
     "sub_size": 24,
     "sub_color": "#e4e4e7",
-    "font_path": None,  # Optionnel : chemin vers un fichier .ttf
+    "font_path": None,
 }
 
 
@@ -35,6 +37,7 @@ def load_config() -> dict:
     if os.path.exists(CONFIG_FILE):
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if isinstance(data, dict):
             cfg.update(data)
     return cfg
 
@@ -53,14 +56,16 @@ intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
-def get_font(size: int, font_path: str | None) -> ImageFont.ImageFont:
-    candidates = [font_path] if font_path else []
-    candidates += [
+def get_font(size: int, font_path: Optional[str] = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = []
+    if font_path:
+        candidates.append(font_path)
+    candidates.extend([
+        "arial.ttf",
+        "DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-    ]
+    ])
     for path in candidates:
         if path and os.path.exists(path):
             try:
@@ -70,250 +75,288 @@ def get_font(size: int, font_path: str | None) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-async def fetch_avatar(member: discord.Member, size: int) -> Image.Image:
-    asset = member.display_avatar.replace(size=256, format="png")
+def format_placeholders(text: str, member: discord.abc.User, guild: Optional[discord.Guild]) -> str:
+    count = guild.member_count if guild and guild.member_count is not None else 0
+    return (
+        text.replace("{user}", str(member))
+        .replace("{username}", member.name)
+        .replace("{server}", guild.name if guild else "")
+        .replace("{count}", str(count))
+    )
+
+
+async def fetch_avatar(member: discord.abc.User, size: int) -> Image.Image:
+    fetch_size = max(128, min(1024, size * 2))
+    url = member.display_avatar.replace(size=fetch_size).url
     async with aiohttp.ClientSession() as session:
-        async with session.get(str(asset)) as resp:
+        async with session.get(url) as resp:
             resp.raise_for_status()
-            raw = await resp.read()
-    img = Image.open(io.BytesIO(raw)).convert("RGBA")
-    img = img.resize((size, size), Image.Resampling.LANCZOS)
+            data = await resp.read()
+    img = Image.open(io.BytesIO(data)).convert("RGBA")
+    return ImageOps.fit(img, (size, size), Image.Resampling.LANCZOS)
 
-    mask = Image.new("L", (size, size), 0)
-    draw_mask = ImageDraw.Draw(mask)
-    draw_mask.ellipse((0, 0, size, size), fill=255)
 
-    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    out.paste(img, (0, 0), mask)
+def make_circle_avatar(avatar: Image.Image) -> Image.Image:
+    size = avatar.size
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    draw.ellipse((0, 0) + size, fill=255)
+    out = avatar.copy()
+    out.putalpha(mask)
     return out
 
 
-def format_placeholders(text: str, member: discord.Member) -> str:
-    return (
-        text.replace("{user}", member.display_name)
-        .replace("{username}", member.name)
-        .replace("{id}", str(member.id))
-        .replace("{server}", member.guild.name)
-        .replace("{count}", str(member.guild.member_count))
-    )
+async def generate_welcome_image(member: discord.abc.User, guild: Optional[discord.Guild], cfg: dict) -> Image.Image:
+    w = int(cfg.get("width", 1000))
+    h = int(cfg.get("height", 400))
+    bg_color = cfg.get("bg_color", "#18181b")
 
-
-async def generate_welcome_image(member: discord.Member, cfg: dict) -> io.BytesIO:
-    w = int(cfg["width"])
-    h = int(cfg["height"])
+    base = Image.new("RGBA", (w, h), bg_color)
 
     bg_path = cfg.get("bg_path")
     if bg_path and os.path.exists(bg_path):
-        base = Image.open(bg_path).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
-    else:
-        base = Image.new("RGBA", (w, h), cfg["bg_color"])
+        bg = Image.open(bg_path).convert("RGBA")
+        bg_fitted = ImageOps.fit(bg, (w, h), Image.Resampling.LANCZOS)
+        base.alpha_composite(bg_fitted, (0, 0))
 
-    # Avatar
-    av_size = max(24, int(cfg["avatar_size"]))
-    avatar = await fetch_avatar(member, av_size)
-    base.paste(avatar, (int(cfg["avatar_x"]), int(cfg["avatar_y"])), avatar)
+    avatar_size = int(cfg.get("avatar_size", 140))
+    avatar_x = int(cfg.get("avatar_x", 80))
+    avatar_y = int(cfg.get("avatar_y", 130))
 
-    # Textes
+    try:
+        avatar = await fetch_avatar(member, avatar_size)
+        circle_avatar = make_circle_avatar(avatar)
+        base.alpha_composite(circle_avatar, (avatar_x, avatar_y))
+    except Exception as e:
+        print(f"Erreur chargement avatar : {e}")
+
     draw = ImageDraw.Draw(base)
 
-    title_str = format_placeholders(cfg["title_text"], member)
-    title_font = get_font(max(8, int(cfg["title_size"])), cfg.get("font_path"))
+    title_text = format_placeholders(str(cfg.get("title_text", "BIENVENUE {user}")), member, guild)
+    title_font = get_font(int(cfg.get("title_size", 42)), cfg.get("font_path"))
     draw.text(
-        (int(cfg["title_x"]), int(cfg["title_y"])),
-        title_str,
-        fill=cfg["title_color"],
+        (int(cfg.get("title_x", 260)), int(cfg.get("title_y", 135))),
+        title_text,
         font=title_font,
+        fill=cfg.get("title_color", "#ffffff"),
     )
 
-    sub_str = format_placeholders(cfg["sub_text"], member)
-    sub_font = get_font(max(8, int(cfg["sub_size"])), cfg.get("font_path"))
+    sub_text = format_placeholders(str(cfg.get("sub_text", "MEMBRE #{count}")), member, guild)
+    sub_font = get_font(int(cfg.get("sub_size", 24)), cfg.get("font_path"))
     draw.text(
-        (int(cfg["sub_x"]), int(cfg["sub_y"])),
-        sub_str,
-        fill=cfg["sub_color"],
+        (int(cfg.get("sub_x", 260)), int(cfg.get("sub_y", 195))),
+        sub_text,
         font=sub_font,
+        fill=cfg.get("sub_color", "#e4e4e7"),
     )
 
+    return base.convert("RGB")
+
+
+async def send_preview(ctx: commands.Context) -> None:
+    img = await generate_welcome_image(ctx.author, ctx.guild, config)
     buf = io.BytesIO()
-    base.save(buf, format="PNG")
+    img.save(buf, format="PNG")
     buf.seek(0)
-    return buf
-
-
-async def send_preview(ctx: commands.Context, caption: str = "") -> None:
-    buf = await generate_welcome_image(ctx.author, config)
-    file = discord.File(fp=buf, filename="welcome.png")
-    await ctx.send(content=caption or None, file=file)
+    await ctx.send(file=discord.File(buf, filename="preview.png"))
 
 
 @bot.event
 async def on_ready():
-    print(f"Connecté en tant que {bot.user} (ID: {bot.user.id})")
+    print(f"Connecté en tant que {bot.user}")
 
 
 @bot.event
 async def on_member_join(member: discord.Member):
-    channel = member.guild.system_channel
+    channel = discord.utils.get(member.guild.text_channels, name="bienvenue")
     if channel is None:
-        for ch in member.guild.text_channels:
-            if ch.permissions_for(member.guild.me).send_messages:
-                channel = ch
-                break
-    if channel is not None:
-        buf = await generate_welcome_image(member, config)
-        file = discord.File(fp=buf, filename="welcome.png")
-        await channel.send(content=f"Bienvenue {member.mention} !", file=file)
+        channel = member.guild.system_channel
+    if channel is None:
+        return
 
-
-# --- COMMANDES ---
-
-@bot.command(name="test")
-async def cmd_test(ctx: commands.Context):
-    """Affiche un aperçu de la bannière avec tes réglages actuels."""
-    await send_preview(ctx, "Aperçu actuel (`!sauvegarder` pour enregistrer sur disque) :")
+    img = await generate_welcome_image(member, member.guild, config)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    await channel.send(file=discord.File(buf, filename="welcome.png"))
 
 
 @bot.command(name="image")
 async def cmd_image(ctx: commands.Context):
-    """Définit l'image d'arrière-plan à partir d'une pièce jointe."""
     if not ctx.message.attachments:
-        await ctx.send("Joins une image avec la commande `!image`.")
-        return
-    att = ctx.message.attachments[0]
-    if not (att.content_type and att.content_type.startswith("image/")):
-        await ctx.send("Le fichier joint doit être une image.")
+        await ctx.send("Merci de joindre une image avec la commande `!image`.")
         return
 
-    ext = os.path.splitext(att.filename)[1].lower()
-    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
-        ext = ".png"
-    save_path = f"background{ext}"
-    await att.save(save_path)
+    attachment = ctx.message.attachments[0]
+    ext = os.path.splitext(attachment.filename or "")[1].lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"} and not (
+        attachment.content_type and attachment.content_type.startswith("image/")
+    ):
+        await ctx.send("Le fichier joint doit être une image (PNG, JPG, WEBP).")
+        return
+
+    save_path = f"background{ext if ext in {'.png', '.jpg', '.jpeg', '.webp'} else '.png'}"
+    await attachment.save(save_path)
     config["bg_path"] = save_path
-    await send_preview(ctx, f"Arrière-plan mis à jour (`{save_path}`).")
+    save_config(config)
+    await ctx.send(f"Arrière-plan mis à jour (`{save_path}`).")
 
 
 @bot.command(name="taille")
 async def cmd_taille(ctx: commands.Context, delta: int):
-    """Ajuste la taille de l'avatar (+100 agrandit, -50 rétrécit)."""
-    config["avatar_size"] = max(24, int(config["avatar_size"]) + delta)
-    await send_preview(ctx, f"Taille de l'avatar : `{config['avatar_size']}px`")
+    new_size = max(32, min(1024, int(config.get("avatar_size", 140)) + delta))
+    config["avatar_size"] = new_size
+    save_config(config)
+    await ctx.send(f"Taille de l'avatar : `{new_size}px`.")
+    await send_preview(ctx)
+
+
+@bot.command(name="taille_canevas")
+async def cmd_taille_canevas(ctx: commands.Context, width: int, height: int):
+    if width < 200 or width > 3000 or height < 150 or height > 2000:
+        await ctx.send("Dimensions invalides (largeur : 200 à 3000, hauteur : 150 à 2000).")
+        return
+    config["width"] = width
+    config["height"] = height
+    save_config(config)
+    await ctx.send(f"Taille du canevas mise à jour : `{width}x{height}px`.")
+    await send_preview(ctx)
+
+
+@bot.command(name="deplacer")
+async def cmd_deplacer(ctx: commands.Context, direction: str, pas: int):
+    d = direction.lower()
+    x = int(config.get("avatar_x", 80))
+    y = int(config.get("avatar_y", 130))
+
+    if d in {"d", "droite", "right"}:
+        x += pas
+    elif d in {"g", "gauche", "left"}:
+        x -= pas
+    elif d in {"m", "haut", "up"}:
+        y -= pas
+    elif d in {"b", "bas", "down"}:
+        y += pas
+    else:
+        await ctx.send("Direction invalide. Utilise `d`, `g`, `m` ou `b`.")
+        return
+
+    config["avatar_x"] = x
+    config["avatar_y"] = y
+    save_config(config)
+    await ctx.send(f"Position de l'avatar : `x={x}, y={y}`.")
+    await send_preview(ctx)
 
 
 @bot.command(name="police")
 async def cmd_police(ctx: commands.Context, cible: str, delta: int):
-    """Ajuste la taille de la police ('titre' ou 'sous') : !police titre +10 ou !police sous -5."""
-    cible = cible.lower()
-    if cible in {"titre", "title"}:
-        config["title_size"] = max(8, int(config["title_size"]) + delta)
-        await send_preview(ctx, f"Taille du titre : `{config['title_size']}px`")
-    elif cible in {"sous", "sub", "texte"}:
-        config["sub_size"] = max(8, int(config["sub_size"]) + delta)
-        await send_preview(ctx, f"Taille du sous-titre : `{config['sub_size']}px`")
+    c = cible.lower()
+    if c in {"titre", "title"}:
+        val = max(10, min(200, int(config.get("title_size", 42)) + delta))
+        config["title_size"] = val
+        save_config(config)
+        await ctx.send(f"Taille du titre : `{val}px`.")
+    elif c in {"sous", "sub", "texte"}:
+        val = max(10, min(200, int(config.get("sub_size", 24)) + delta))
+        config["sub_size"] = val
+        save_config(config)
+        await ctx.send(f"Taille du sous-texte : `{val}px`.")
     else:
-        await ctx.send("Utilise `!police titre +10` ou `!police sous -5`.")
+        await ctx.send("Cible invalide. Utilise `titre` ou `sous`.")
+        return
+    await send_preview(ctx)
+
+
+@bot.command(name="deplacer_texte")
+async def cmd_deplacer_texte(ctx: commands.Context, cible: str, direction: str, pas: int):
+    c = cible.lower()
+    d = direction.lower()
+
+    if c in {"titre", "title"}:
+        xk, yk = "title_x", "title_y"
+    elif c in {"sous", "sub", "texte"}:
+        xk, yk = "sub_x", "sub_y"
+    else:
+        await ctx.send("Cible invalide. Utilise `titre` ou `sous`.")
+        return
+
+    x = int(config.get(xk, 260))
+    y = int(config.get(yk, 150))
+
+    if d in {"d", "droite", "right"}:
+        x += pas
+    elif d in {"g", "gauche", "left"}:
+        x -= pas
+    elif d in {"m", "haut", "up"}:
+        y -= pas
+    elif d in {"b", "bas", "down"}:
+        y += pas
+    else:
+        await ctx.send("Direction invalide. Utilise `d`, `g`, `m` ou `b`.")
+        return
+
+    config[xk] = x
+    config[yk] = y
+    save_config(config)
+    await ctx.send(f"Position `{c}` : `x={x}, y={y}`.")
+    await send_preview(ctx)
 
 
 @bot.command(name="couleur")
 async def cmd_couleur(ctx: commands.Context, cible: str, hex_color: str):
-    """Change la couleur ('titre', 'sous' ou 'fond') avec un code hex (#ff00aa)."""
-    if not hex_color.startswith("#"):
-        hex_color = "#" + hex_color
-    cible = cible.lower()
-    if cible in {"titre", "title"}:
-        config["title_color"] = hex_color
-        await send_preview(ctx, f"Couleur du titre : `{hex_color}`")
-    elif cible in {"sous", "sub", "texte"}:
-        config["sub_color"] = hex_color
-        await send_preview(ctx, f"Couleur du sous-titre : `{hex_color}`")
-    elif cible in {"fond", "bg"}:
-        config["bg_color"] = hex_color
-        config["bg_path"] = ""
-        await send_preview(ctx, f"Couleur de fond : `{hex_color}`")
+    color = hex_color.strip()
+    if not color.startswith("#"):
+        color = f"#{color}"
+    if len(color) not in {4, 7}:
+        await ctx.send("Couleur hex invalide (exemple : `#ffffff` ou `#0055ff`).")
+        return
+
+    c = cible.lower()
+    if c in {"titre", "title"}:
+        config["title_color"] = color
+    elif c in {"sous", "sub", "texte"}:
+        config["sub_color"] = color
+    elif c in {"fond", "bg"}:
+        config["bg_color"] = color
+        config["bg_path"] = None
     else:
-        await ctx.send("Utilise `!couleur titre #ffffff`, `!couleur sous #cccccc` ou `!couleur fond #111111`.")
+        await ctx.send("Cible invalide. Utilise `titre`, `sous` ou `fond`.")
+        return
+
+    save_config(config)
+    await ctx.send(f"Couleur de `{c}` mise à jour : `{color}`.")
+    await send_preview(ctx)
 
 
 @bot.command(name="texte")
 async def cmd_texte(ctx: commands.Context, cible: str, *, nouveau_texte: str):
-    """Modifie le texte ('titre' ou 'sous'). Variables : {user}, {username}, {id}, {server}, {count}."""
-    cible = cible.lower()
-    if cible in {"titre", "title"}:
+    c = cible.lower()
+    if c in {"titre", "title"}:
         config["title_text"] = nouveau_texte
-        await send_preview(ctx, "Titre mis à jour.")
-    elif cible in {"sous", "sub"}:
+    elif c in {"sous", "sub"}:
         config["sub_text"] = nouveau_texte
-        await send_preview(ctx, "Sous-titre mis à jour.")
     else:
-        await ctx.send("Utilise `!texte titre Mon titre {user}` ou `!texte sous ID : {id}`.")
-
-
-# Déplacement avatar : droite/gauche (d / g) et monter/descendre (m / b)
-@bot.command(name="d")
-async def cmd_droite(ctx: commands.Context, pas: int = 20):
-    """Déplace l'avatar vers la droite (ex: !d 55)."""
-    config["avatar_x"] = int(config["avatar_x"]) + abs(pas)
-    await send_preview(ctx, f"Avatar X : `{config['avatar_x']}`")
-
-
-@bot.command(name="g")
-async def cmd_gauche(ctx: commands.Context, pas: int = 20):
-    """Déplace l'avatar vers la gauche (ex: !g 55)."""
-    config["avatar_x"] = int(config["avatar_x"]) - abs(pas)
-    await send_preview(ctx, f"Avatar X : `{config['avatar_x']}`")
-
-
-@bot.command(name="m")
-async def cmd_monter(ctx: commands.Context, pas: int = 20):
-    """Monte l'avatar vers le haut (ex: !m 20)."""
-    config["avatar_y"] = int(config["avatar_y"]) - abs(pas)
-    await send_preview(ctx, f"Avatar Y : `{config['avatar_y']}`")
-
-
-@bot.command(name="b")
-async def cmd_descendre(ctx: commands.Context, pas: int = 20):
-    """Descend l'avatar vers le bas (ex: !b 20)."""
-    config["avatar_y"] = int(config["avatar_y"]) + abs(pas)
-    await send_preview(ctx, f"Avatar Y : `{config['avatar_y']}`")
-
-
-# Déplacement texte ('titre' ou 'sous') : !deplacer titre d 30 / !deplacer sous b 15
-@bot.command(name="deplacer")
-async def cmd_deplacer_texte(ctx: commands.Context, cible: str, direction: str, pas: int = 20):
-    """Déplace un texte ('titre' ou 'sous') avec direction d/g/m/b et un pas."""
-    cible = cible.lower()
-    direction = direction.lower()
-    pas = abs(pas)
-
-    if cible in {"titre", "title"}:
-        xk, yk = "title_x", "title_y"
-    elif cible in {"sous", "sub"}:
-        xk, yk = "sub_x", "sub_y"
-    else:
-        await ctx.send("Utilise `!deplacer titre d 20` ou `!deplacer sous b 10`.")
+        await ctx.send("Cible invalide. Utilise `titre` ou `sous`.")
         return
 
-    if direction == "d":
-        config[xk] = int(config[xk]) + pas
-    elif direction == "g":
-        config[xk] = int(config[xk]) - pas
-    elif direction == "m":
-        config[yk] = int(config[yk]) - pas
-    elif direction == "b":
-        config[yk] = int(config[yk]) + pas
-    else:
-        await ctx.send("Direction invalide : utilise `d` (droite), `g` (gauche), `m` (monter) ou `b` (descendre).")
-        return
-
-    await send_preview(ctx, f"{cible} -> X: `{config[xk]}`, Y: `{config[yk]}`")
+    save_config(config)
+    await ctx.send(f"Texte de `{c}` mis à jour.")
+    await send_preview(ctx)
 
 
 @bot.command(name="sauvegarder")
 async def cmd_sauvegarder(ctx: commands.Context):
-    """Sauvegarde définitivement la configuration dans config.json."""
     save_config(config)
-    await ctx.send("Configuration sauvegardée dans `config.json`. Elle restera active même lors des prochaines arrivées ou redémarrages.")
+    await ctx.send("Configuration sauvegardée dans `config.json`.")
 
 
-TOKEN = os.getenv("DISCORD_TOKEN") or "TON_TOKEN_BOT_ICI"
+@bot.command(name="test")
+async def cmd_test(ctx: commands.Context):
+    await send_preview(ctx)
+
+
+TOKEN = os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN_BOT_DI")
+if not TOKEN:
+    raise RuntimeError("Variable d'environnement DISCORD_TOKEN ou TOKEN_BOT_DI manquante.")
+
 bot.run(TOKEN)
