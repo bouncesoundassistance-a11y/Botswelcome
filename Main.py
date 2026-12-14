@@ -2,7 +2,8 @@ import io
 import json
 import os
 from typing import Optional
-
+from aiohttp import web
+import threading
 import aiohttp
 import discord
 from discord.ext import commands
@@ -358,5 +359,19 @@ async def cmd_test(ctx: commands.Context):
 TOKEN = os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN_BOT_DI")
 if not TOKEN:
     raise RuntimeError("Variable d'environnement DISCORD_TOKEN ou TOKEN_BOT_DI manquante.")
+
+async def health_check(request):
+    return web.Response(text="OK")
+
+
+def start_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    web.run_app(app, port=8080)
+
+
+threading.Thread(target=start_server, daemon=True).start()
+
+
 
 bot.run(TOKEN)
