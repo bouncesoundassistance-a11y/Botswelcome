@@ -71,7 +71,7 @@ def get_font(size: int, font_path: str | None) -> ImageFont.ImageFont:
 
 
 async def fetch_avatar(member: discord.Member, size: int) -> Image.Image:
-    asset = member.display_avatar.replace(size=max(128, size * 2), format="png")
+    asset = member.display_avatar.replace(size=256), format="png")
     async with aiohttp.ClientSession() as session:
         async with session.get(str(asset)) as resp:
             resp.raise_for_status()
